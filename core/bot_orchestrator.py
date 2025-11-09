@@ -234,11 +234,41 @@ class BotOrchestrator:
             del self.pending_sl_tp[client_order_id]
             if symbol in self.pending_symbols:
                 self.pending_symbols.remove(symbol)
+        
+        # Обробка прострочених SL/TP ордерів
+        if position and status == 'EXPIRED' and order_type in ['STOP_MARKET', 'TAKE_PROFIT_MARKET']:
+            sl_id = position.get('sl_order_id')
+            tp_id = position.get('tp_order_id')
+
+            if order_id == sl_id or order_id == tp_id:
+                exit_type = "Stop-Loss" if order_id == sl_id else "Take-Profit"
+                logger.warning(f"[UserData] Ордер {exit_type} {order_id} для {symbol} ПРОСТРОЧЕНО. Аварійне закриття позиції.")
+                
+                other_order_id = tp_id if order_id == sl_id else sl_id
+                if other_order_id:
+                    try:
+                        await self.binance_client.cancel_order(symbol, other_order_id)
+                        logger.success(f"[UserData] Успішно скасовано зустрічний ордер {other_order_id}.")
+                    except Exception as e:
+                        if "Order does not exist" not in str(e) and "APIError(code=-2011)" not in str(e):
+                            logger.error(f"[UserData] Не вдалося скасувати ордер {other_order_id}: {e}")
+
+                # Аварійне закриття позиції за ринком
+                try:
+                    side_to_close = SIDE_SELL if position['position_side'] == 'Long' else SIDE_BUY
+                    await self.binance_client.futures_create_order(
+                        symbol=symbol,
+                        side=side_to_close,
+                        type=ORDER_TYPE_MARKET,
+                        quantity=position['quantity']
+                    )
+                    logger.success(f"[UserData] Створено ринковий ордер для аварійного закриття позиції {symbol}.")
+                except Exception as e:
+                    logger.error(f"[UserData] ПОМИЛКА аварійного закриття позиції {symbol} за ринком: {e}")
+
+                self.position_manager.close_position(symbol)
 
     async def _periodic_kline_fetcher(self):
-        """
-        Періодично отримує K-лінії для всіх активних символів та кешує їх.
-        """
         logger.info("Запуск задачі періодичного отримання K-ліній...")
         # Збираємо унікальні пари (символ, інтервал) для запитів
         kline_requests = {} # {(symbol, interval): kline_limit}

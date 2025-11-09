@@ -43,50 +43,38 @@ class EmaTrendFollowingStrategy(BaseStrategy):
 
         logger.info(f"[{self.strategy_id}] Ініціалізовано EmaTrendFollowingStrategy з параметрами: {self.params}")
 
-    async def check_signal(self, order_book_manager: 'OrderBookManager', binance_client: 'BinanceClient', dataframe: pd.DataFrame | None = None) -> dict | None:
+    def prepare_data(self, dataframe: pd.DataFrame) -> pd.DataFrame:
         """
-        Перевіряє наявність торгового сигналу на основі аналізу K-ліній.
+        Розраховує всі необхідні індикатори та додає їх до DataFrame.
         """
-        if dataframe is not None:
-            df = dataframe.copy() # Створюємо копію, щоб уникнути SettingWithCopyWarning
-        else:
-            klines = await binance_client.client.futures_klines(symbol=self.symbol, interval=self.kline_interval, limit=self.kline_limit)
-            if klines.empty or len(klines) < self.kline_limit:
-                logger.warning(f"[{self.strategy_id}] Недостатньо даних K-ліній для аналізу ({len(klines)} з {self.kline_limit} потрібних).")
-                return None
+        df = dataframe.copy()
 
-            df = pd.DataFrame(klines, columns=['open_time', 'Open', 'High', 'Low', 'Close', 'Volume', 'close_time',
-                                               'quote_asset_volume', 'number_of_trades', 'taker_buy_base_asset_volume',
-                                               'taker_buy_quote_asset_volume', 'ignore'])
-
-        # Конвертуємо колонки у числовий тип
-        for col in ['Open', 'High', 'Low', 'Close', 'Volume']:
-            if col not in df.columns:
-                continue
-            df[col] = pd.to_numeric(df[col])
-
-        # Розрахунок індикаторів за допомогою pandas-ta, якщо вони ще не розраховані
-        if f'EMA_{self.fast_ema_period}' not in df.columns:
-            df.ta.ema(length=self.fast_ema_period, append=True, col_names=(f'EMA_{self.fast_ema_period}',))
-        if f'EMA_{self.slow_ema_period}' not in df.columns:
-            df.ta.ema(length=self.slow_ema_period, append=True, col_names=(f'EMA_{self.slow_ema_period}',))
-        if self.use_rsi_filter and f'RSI_{self.rsi_period}' not in df.columns:
+        # Розрахунок індикаторів за допомогою pandas-ta
+        df.ta.ema(length=self.fast_ema_period, append=True, col_names=(f'EMA_{self.fast_ema_period}',))
+        df.ta.ema(length=self.slow_ema_period, append=True, col_names=(f'EMA_{self.slow_ema_period}',))
+        if self.use_rsi_filter:
             df.ta.rsi(length=self.rsi_period, append=True, col_names=(f'RSI_{self.rsi_period}',))
-        if self.use_volume_filter and f'VOLUME_MA_{self.volume_ma_period}' not in df.columns:
+        if self.use_volume_filter:
             df.ta.sma(close=df['volume'], length=self.volume_ma_period, append=True, col_names=(f'VOLUME_MA_{self.volume_ma_period}',))
-        if f'ATR_{self.atr_period}' not in df.columns:
-            df.ta.atr(length=self.atr_period, append=True, col_names=(f'ATR_{self.atr_period}',))
-        if self.use_adx_filter and f'ADX_{self.adx_period}' not in df.columns:
-            df.ta.adx(length=self.adx_period, append=True, col_names=(f'ADX_{self.adx_period}', f'DMP_{self.adx_period}', f'DMN_{self.adx_period}', f'ADXR_{self.adx_period}'))
+        df.ta.atr(length=self.atr_period, append=True, col_names=(f'ATR_{self.atr_period}',))
+        if self.use_adx_filter:
+            df.ta.adx(length=self.adx_period, append=True)
+            logger.debug(f"DataFrame columns after ADX calculation: {df.columns.tolist()}")
 
         # Видаляємо рядки з NaN після розрахунку індикаторів
         df.dropna(inplace=True)
-        if len(df) < 2:
+        return df
+
+    async def check_signal(self, dataframe: pd.DataFrame, order_book_manager: 'OrderBookManager' = None, binance_client: 'BinanceClient' = None) -> dict | None:
+        """
+        Перевіряє наявність торгового сигналу на основі аналізу K-ліній.
+        """
+        if len(dataframe) < 2:
             return None # Потрібно мінімум 2 рядки для порівняння
 
         # Поточна (закрита) та попередня свічки
-        current_candle = df.iloc[-1]
-        prev_candle = df.iloc[-2]
+        current_candle = dataframe.iloc[-1]
+        prev_candle = dataframe.iloc[-2]
 
         # --- Фільтр ADX ---
         is_adx_trending = not self.use_adx_filter or current_candle[f'ADX_{self.adx_period}'] > self.adx_threshold
@@ -110,7 +98,7 @@ class EmaTrendFollowingStrategy(BaseStrategy):
                 'signal_type': 'Long',
                 'entry_price': current_candle['close'],
                 'atr': current_candle[f'ATR_{self.atr_period}'],
-                'dataframe': df
+                'dataframe': dataframe
             }
 
         # --- Умови для Short ---
@@ -128,7 +116,7 @@ class EmaTrendFollowingStrategy(BaseStrategy):
                 'signal_type': 'Short',
                 'entry_price': current_candle['close'],
                 'atr': current_candle[f'ATR_{self.atr_period}'],
-                'dataframe': df
+                'dataframe': dataframe
             }
 
         return None
@@ -184,7 +172,7 @@ class EmaTrendFollowingStrategy(BaseStrategy):
                 take_profit_price = entry_price - (self.rr_ratio * risk_amount)
         return take_profit_price
 
-    def calculate_sl_tp(self, entry_price: float, signal_type: str, order_book_manager: 'OrderBookManager', tick_size: float, **kwargs) -> dict | None:
+    def calculate_sl_tp(self, entry_price: float, signal_type: str, tick_size: float, order_book_manager: 'OrderBookManager' = None, **kwargs) -> dict | None:
         """
         Розраховує Stop-Loss та Take-Profit, викликаючи окремі методи.
         """
@@ -214,60 +202,9 @@ class EmaTrendFollowingStrategy(BaseStrategy):
 
     async def analyze_and_adjust(self, position: dict, order_book_manager: 'OrderBookManager', binance_client: 'BinanceClient', dataframe: pd.DataFrame | None = None) -> dict | None:
         """
-        Реалізує логіку трейлінг-стопу для відкритої позиції.
+        Аналіз та коригування позиції. Наразі ця функція вимкнена (трейлінг-стоп видалено).
+        Повертає None, щоб уникнути будь-яких дій.
         """
-        current_sl = position['stop_loss']
-        entry_price = position['entry_price']
-        signal_type = position['side']
-        current_price = order_book_manager.get_current_price(self.symbol)
-        tick_size = order_book_manager.get_tick_size(self.symbol)
-
-        if dataframe is None:
-            klines = await binance_client.client.futures_klines(symbol=self.symbol, interval=self.kline_interval, limit=self.kline_limit)
-            if not klines or len(klines) < self.kline_limit:
-                logger.warning(f"[{self.strategy_id}] Недостатньо даних K-ліній для аналізу та коригування ({len(klines)} з {self.kline_limit} потрібних).")
-                return None
-            df = pd.DataFrame(klines, columns=['open_time', 'open', 'high', 'low', 'close', 'volume', 'close_time',
-                                               'quote_asset_volume', 'number_of_trades', 'taker_buy_base_asset_volume',
-                                               'taker_buy_quote_asset_volume', 'ignore'])
-            for col in ['open', 'high', 'low', 'close', 'volume']:
-                if col not in df.columns:
-                    continue
-                df[col] = pd.to_numeric(df[col])
-        else:
-            df = dataframe.copy()
-
-        # Розрахунок ATR для поточної свічки
-        if f'ATR_{self.atr_period}' not in df.columns:
-            df.ta.atr(length=self.atr_period, append=True, col_names=(f'ATR_{self.atr_period}',))
-        df.dropna(inplace=True)
-
-        if df.empty:
-            logger.warning(f"[{self.strategy_id}] DataFrame порожній після розрахунку ATR. Неможливо розрахувати трейлінг-стоп.")
-            return None
-
-        current_atr = df.iloc[-1][f'ATR_{self.atr_period}']
-        new_stop_loss = current_sl
-
-        if signal_type == 'Long':
-            # Для Long позиції SL повинен рухатись тільки вгору
-            potential_new_sl = current_price - (self.sl_atr_multiplier * current_atr)
-            if potential_new_sl > current_sl:
-                new_stop_loss = potential_new_sl
-                logger.info(f"[{self.strategy_id}] Long: SL оновлено з {current_sl:.4f} на {new_stop_loss:.4f} (поточна ціна: {current_price:.4f}, ATR: {current_atr:.4f})")
-        elif signal_type == 'Short':
-            # Для Short позиції SL повинен рухатись тільки вниз
-            potential_new_sl = current_price + (self.sl_atr_multiplier * current_atr)
-            if potential_new_sl < current_sl:
-                new_stop_loss = potential_new_sl
-                logger.info(f"[{self.strategy_id}] Short: SL оновлено з {current_sl:.4f} на {new_stop_loss:.4f} (поточна ціна: {current_price:.4f}, ATR: {current_atr:.4f})")
-
-        # Вирівнюємо до tick_size
-        new_stop_loss = round(new_stop_loss / tick_size) * tick_size
-
-        if new_stop_loss != current_sl:
-            return {'command': 'UPDATE_STOP_LOSS', 'new_stop_loss': new_stop_loss}
-
         return None
 
 

@@ -126,6 +126,11 @@ class PositionManager:
         logger.info("Початок звірки стану позицій з біржею...")
         try:
             exchange_positions_raw = await binance_client.get_open_positions()
+            if exchange_positions_raw is None:
+                logger.error("Не вдалося отримати відкриті позиції з біржі для звірки: відповідь None")
+                self._positions = {}
+                self._save_state()
+                return
             exchange_positions = {p['symbol']: p for p in exchange_positions_raw}
         except Exception as e:
             logger.error(f"Не вдалося отримати відкриті позиції з біржі для звірки: {e}")

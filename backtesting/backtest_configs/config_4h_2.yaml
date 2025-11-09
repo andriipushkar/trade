@@ -1,0 +1,26 @@
+
+# --- Параметри бектесту ---
+symbol: "BTCUSDT"
+start_date: "2025-01-01"
+end_date: "2025-11-07"
+initial_balance: 10000.0
+data_path: "backtesting/data/BTCUSDT_4h.csv"
+
+# --- Параметри стратегії ---
+strategy_params:
+  fast_ema_period: 12
+  slow_ema_period: 26
+  rsi_period: 14
+  volume_ma_period: 20
+  atr_period: 14
+  adx_period: 14
+  adx_threshold: 25
+  kline_interval: '4h'
+  sl_atr_multiplier: 1.5
+  rr_ratio: 2.0
+  max_sl_percentage: 0.1
+  use_candle_patterns: true
+  tp_method: 'rr_ratio'
+  use_rsi_filter: true
+  use_volume_filter: true
+  use_adx_filter: true

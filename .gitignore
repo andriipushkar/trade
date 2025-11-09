@@ -16,4 +16,4 @@ __pycache__/
 .vscode/
 
 # Reports
-*.csv
+/*.csv

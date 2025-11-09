@@ -27,7 +27,7 @@ class BinanceClient:
 
     async def __aenter__(self):
         """Асинхронний контекстний менеджер для ініціалізації та відкриття сесії клієнта."""
-        self.client = await AsyncClient.create(self.api_key, self.api_secret)
+        self.client = await AsyncClient.create(self.api_key, self.api_secret, requests_params={"timeout": 60})
         logger.info("Binance асинхронний клієнт успішно створено.")
         return self
 

@@ -24,58 +24,46 @@ class Backtester:
         self.binance_client = BinanceClient()
         self.log_enabled = log_enabled
 
-    async def _fetch_data(self) -> pd.DataFrame:
-        if self.log_enabled:
-            logger.info(f"Завантаження історичних даних для {self.symbol}...")
-        async with self.binance_client as client:
-            klines = await client.get_historical_klines(
-                symbol=self.symbol,
-                interval=AsyncClient.KLINE_INTERVAL_1HOUR,
-                start_str=self.start_date,
-                end_str=self.end_date
-            )
-            if self.log_enabled:
-                logger.success(f"Завантажено {len(klines)} свічок.")
-            return klines
-
-    async def run(self) -> dict:
+    async def run(self, data: pd.DataFrame) -> dict:
         if self.log_enabled:
             logger.info(f"--- Запуск бектестінгу для {self.symbol} ---")
             logger.info(f"Період: {self.start_date} - {self.end_date}")
             logger.info(f"Початковий баланс: ${self.initial_balance:,.2f}")
 
-        data = await self._fetch_data()
         if data.empty:
             if self.log_enabled:
                 logger.error("Не вдалося завантажити дані. Бектестінг зупинено.")
             return {}
 
-        for i in range(1, len(data)):
-            current_data = data.iloc[:i+1].copy() # Use .copy() to avoid SettingWithCopyWarning
+        # Підготовка даних (розрахунок індикаторів)
+        prepared_data = self.strategy.prepare_data(data)
+
+        for i in range(1, len(prepared_data)):
+            current_data = prepared_data.iloc[:i+1].copy()
             current_price = current_data.iloc[-1]['close']
             
             if self.position:
                 if self.position['side'] == 'Long' and (current_price <= self.position['sl'] or current_price >= self.position['tp']):
-                    self._close_position(current_price)
+                    await self._close_position(current_price)
                 elif self.position['side'] == 'Short' and (current_price >= self.position['sl'] or current_price <= self.position['tp']):
-                    self._close_position(current_price)
+                    await self._close_position(current_price)
 
             if not self.position:
-                signal = self.strategy.check_signal(current_data)
+                signal = await self.strategy.check_signal(dataframe=current_data)
                 if signal:
-                    self._open_position(signal)
+                    await self._open_position(signal)
         
         if self.position:
-            self._close_position(data.iloc[-1]['close'])
+            await self._close_position(data.iloc[-1]['close'])
 
         if self.log_enabled:
             logger.info("--- Бектестінг завершено ---")
             
-        return self._calculate_performance()
+        return await self._calculate_performance()
 
-    def _open_position(self, signal: dict):
-        entry_price = signal['price']
-        sl_tp = self.strategy.calculate_sl_tp(entry_price=entry_price, signal_type=signal['signal_type'])
+    async def _open_position(self, signal: dict):
+        entry_price = signal['entry_price']
+        sl_tp = self.strategy.calculate_sl_tp(tick_size=0.01, **signal)
         
         trade_size_usd = self.balance * 0.1 * self.leverage
         quantity = trade_size_usd / entry_price
@@ -90,7 +78,7 @@ class Backtester:
         if self.log_enabled:
             logger.info(f"Відкрито {self.position['side']} позицію: {quantity:.4f} {self.symbol} за ціною {entry_price:.2f}")
 
-    def _close_position(self, exit_price: float):
+    async def _close_position(self, exit_price: float):
         pnl = (exit_price - self.position['entry_price']) * self.position['quantity']
         if self.position['side'] == 'Short':
             pnl = -pnl
@@ -106,7 +94,7 @@ class Backtester:
             logger.info(f"Закрито {self.position['side']} позицію за ціною {exit_price:.2f}. PnL: ${pnl:,.2f}. Баланс: ${self.balance:,.2f}")
         self.position = None
 
-    def _calculate_performance(self) -> dict:
+    async def _calculate_performance(self) -> dict:
         if not self.trades:
             if self.log_enabled:
                 logger.warning("Не було жодної угоди. Аналіз неможливий.")
